@@ -332,6 +332,9 @@ function sleep(ms: number): Promise<void> {
 // transient failure and is retried.
 const FETCH_TIMEOUT_MS = 15_000;
 
+// Minimum confirmations for a UTXO to count as reserve backing.
+const MIN_CONFIRMATIONS = 3;
+
 /**
  * Fetch a URL and parse the body as JSON, retrying on transient failures.
  *
@@ -481,7 +484,7 @@ async function verifyAndCalculateReserve(dataUrl: string = DEFAULT_DATA_URL): Pr
   const currentBlockHeight = await fetchBlockHeight(network);
   if (currentBlockHeight !== undefined) {
     console.log(`Current block height: ${currentBlockHeight}`);
-    console.log(`Minimum confirmations required: 6`);
+    console.log(`Minimum confirmations required: ${MIN_CONFIRMATIONS}`);
   } else {
     console.warn(`Warning: Could not fetch block height. All confirmed UTXOs will be counted.`);
   }
@@ -568,7 +571,7 @@ async function verifyAndCalculateReserve(dataUrl: string = DEFAULT_DATA_URL): Pr
         );
       }
 
-      // Filter UTXOs to only count those with 6+ confirmations
+      // Filter UTXOs to only count those with MIN_CONFIRMATIONS+ confirmations
       const confirmedUtxos = utxos.filter((utxo) => {
         if (!utxo.status.confirmed) {
           return false; // Unconfirmed transaction
@@ -578,7 +581,7 @@ async function verifyAndCalculateReserve(dataUrl: string = DEFAULT_DATA_URL): Pr
           return true;
         }
         const confirmations = currentBlockHeight - utxo.status.block_height + 1;
-        return confirmations >= 6;
+        return confirmations >= MIN_CONFIRMATIONS;
       });
 
       const unconfirmedUtxos = utxos.filter((utxo) => {
@@ -589,7 +592,7 @@ async function verifyAndCalculateReserve(dataUrl: string = DEFAULT_DATA_URL): Pr
           return false;
         }
         const confirmations = currentBlockHeight - utxo.status.block_height + 1;
-        return confirmations < 6;
+        return confirmations < MIN_CONFIRMATIONS;
       });
 
       const addressValue = confirmedUtxos.reduce((sum, utxo) => sum + utxo.value, 0);
@@ -604,10 +607,10 @@ async function verifyAndCalculateReserve(dataUrl: string = DEFAULT_DATA_URL): Pr
       if (confirmedUtxos.length > 0 || unconfirmedUtxos.length > 0) {
         const parts = [];
         if (confirmedUtxos.length > 0) {
-          parts.push(`${confirmedUtxos.length} UTXOs (6+ conf), ${addressValue / 1e8} BTC`);
+          parts.push(`${confirmedUtxos.length} UTXOs (${MIN_CONFIRMATIONS}+ conf), ${addressValue / 1e8} BTC`);
         }
         if (unconfirmedUtxos.length > 0) {
-          parts.push(`${unconfirmedUtxos.length} UTXOs (<6 conf), ${unconfirmedValue / 1e8} BTC`);
+          parts.push(`${unconfirmedUtxos.length} UTXOs (<${MIN_CONFIRMATIONS} conf), ${unconfirmedValue / 1e8} BTC`);
         }
         console.log(`✅ ${calculatedAddress}: ${parts.join(' | ')}`);
       }
@@ -637,12 +640,12 @@ async function verifyAndCalculateReserve(dataUrl: string = DEFAULT_DATA_URL): Pr
   }
 
   console.log();
-  console.log(`Confirmed UTXOs (6+ confirmations): ${totalUTXOs}`);
-  console.log(`Total BTC in Reserve (6+ conf): ${(totalBTC / 1e8).toFixed(8)} BTC`);
+  console.log(`Confirmed UTXOs (${MIN_CONFIRMATIONS}+ confirmations): ${totalUTXOs}`);
+  console.log(`Total BTC in Reserve (${MIN_CONFIRMATIONS}+ conf): ${(totalBTC / 1e8).toFixed(8)} BTC`);
   if (totalUnconfirmedUTXOs > 0) {
     console.log();
-    console.log(`Unconfirmed UTXOs (<6 confirmations): ${totalUnconfirmedUTXOs}`);
-    console.log(`Total BTC pending (<6 conf): ${(totalUnconfirmedBTC / 1e8).toFixed(8)} BTC`);
+    console.log(`Unconfirmed UTXOs (<${MIN_CONFIRMATIONS} confirmations): ${totalUnconfirmedUTXOs}`);
+    console.log(`Total BTC pending (<${MIN_CONFIRMATIONS} conf): ${(totalUnconfirmedBTC / 1e8).toFixed(8)} BTC`);
   }
   console.log('='.repeat(80));
 }
