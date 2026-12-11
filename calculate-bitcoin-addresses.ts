@@ -332,6 +332,32 @@ function sleep(ms: number): Promise<void> {
 // transient failure and is retried.
 const FETCH_TIMEOUT_MS = 15_000;
 
+// Minimum confirmations for a UTXO to count as reserve backing.
+const MIN_CONFIRMATIONS = 3;
+
+type UtxoDepth = 'confirmed' | 'pending' | 'unverified';
+
+/**
+ * Classify a UTXO by confirmation depth.
+ *
+ * - confirmed: mined, with at least MIN_CONFIRMATIONS confirmations.
+ * - pending: not mined, or mined with fewer than MIN_CONFIRMATIONS.
+ * - unverified: mined, but the API gave no block height, so the depth cannot be
+ *   computed. It is never counted as reserve.
+ *
+ * @param currentBlockHeight - Chain tip height; required to compute depth
+ */
+function classifyUtxo(utxo: UTXO, currentBlockHeight: number): UtxoDepth {
+  if (!utxo.status.confirmed) {
+    return 'pending';
+  }
+  if (utxo.status.block_height === undefined) {
+    return 'unverified';
+  }
+  const confirmations = currentBlockHeight - utxo.status.block_height + 1;
+  return confirmations >= MIN_CONFIRMATIONS ? 'confirmed' : 'pending';
+}
+
 /**
  * Fetch a URL and parse the body as JSON, retrying on transient failures.
  *
@@ -401,8 +427,8 @@ async function fetchJsonWithRetry(url: string, attempts = 4): Promise<unknown> {
 /**
  * Fetch current block height from Esplora API
  *
- * Block height is non-fatal: without it we cannot compute confirmations, so the
- * caller falls back to counting all confirmed UTXOs. We still retry transient
+ * Returns undefined when the height cannot be fetched; the caller then aborts,
+ * because confirmation depth cannot be verified. We still retry transient
  * failures before giving up.
  *
  * @param network - Bitcoin network configuration
@@ -415,8 +441,7 @@ async function fetchBlockHeight(network: bitcoin.Network): Promise<number | unde
   try {
     return (await fetchJsonWithRetry(url)) as number;
   } catch {
-    // Non-fatal, and intentionally silent: the caller owns the single
-    // user-facing warning and falls back to counting all confirmed UTXOs.
+    // Intentionally silent: the caller owns the single user-facing error.
     return undefined;
   }
 }
@@ -479,12 +504,14 @@ async function verifyAndCalculateReserve(dataUrl: string = DEFAULT_DATA_URL): Pr
 
   // Fetch current block height to calculate confirmations
   const currentBlockHeight = await fetchBlockHeight(network);
-  if (currentBlockHeight !== undefined) {
-    console.log(`Current block height: ${currentBlockHeight}`);
-    console.log(`Minimum confirmations required: 6`);
-  } else {
-    console.warn(`Warning: Could not fetch block height. All confirmed UTXOs will be counted.`);
+  if (currentBlockHeight === undefined) {
+    throw new ReserveVerificationError(
+      `Could not fetch the current block height after retries, so confirmation depth cannot be ` +
+        `verified. Aborting without a reserve total. Check your Esplora endpoint (ESPLORA_API) and re-run.`
+    );
   }
+  console.log(`Current block height: ${currentBlockHeight}`);
+  console.log(`Minimum confirmations required: ${MIN_CONFIRMATIONS}`);
   console.log();
 
   // Counters for summary
@@ -496,6 +523,8 @@ async function verifyAndCalculateReserve(dataUrl: string = DEFAULT_DATA_URL): Pr
   let totalUTXOs = 0;
   let totalUnconfirmedUTXOs = 0;
   let totalUnconfirmedBTC = 0;
+  let totalUnverifiedUTXOs = 0;
+  let totalUnverifiedBTC = 0;
 
   // Progress tracking: the per-address on-chain lookups are sequential and can
   // take minutes, and only funded addresses print a line — so emit a periodic
@@ -568,46 +597,38 @@ async function verifyAndCalculateReserve(dataUrl: string = DEFAULT_DATA_URL): Pr
         );
       }
 
-      // Filter UTXOs to only count those with 6+ confirmations
-      const confirmedUtxos = utxos.filter((utxo) => {
-        if (!utxo.status.confirmed) {
-          return false; // Unconfirmed transaction
-        }
-        if (currentBlockHeight === undefined || utxo.status.block_height === undefined) {
-          // If we can't determine confirmations, count all confirmed UTXOs
-          return true;
-        }
-        const confirmations = currentBlockHeight - utxo.status.block_height + 1;
-        return confirmations >= 6;
-      });
+      // Split UTXOs by confirmation depth. Only MIN_CONFIRMATIONS+ counts as reserve.
+      const confirmedUtxos: UTXO[] = [];
+      const unconfirmedUtxos: UTXO[] = [];
+      const unverifiedUtxos: UTXO[] = [];
+      for (const utxo of utxos) {
+        const depth = classifyUtxo(utxo, currentBlockHeight);
+        (depth === 'confirmed' ? confirmedUtxos : depth === 'pending' ? unconfirmedUtxos : unverifiedUtxos).push(utxo);
+      }
 
-      const unconfirmedUtxos = utxos.filter((utxo) => {
-        if (!utxo.status.confirmed) {
-          return true; // Unconfirmed transaction
-        }
-        if (currentBlockHeight === undefined || utxo.status.block_height === undefined) {
-          return false;
-        }
-        const confirmations = currentBlockHeight - utxo.status.block_height + 1;
-        return confirmations < 6;
-      });
-
-      const addressValue = confirmedUtxos.reduce((sum, utxo) => sum + utxo.value, 0);
-      const unconfirmedValue = unconfirmedUtxos.reduce((sum, utxo) => sum + utxo.value, 0);
+      const sumValues = (list: UTXO[]) => list.reduce((sum, utxo) => sum + utxo.value, 0);
+      const addressValue = sumValues(confirmedUtxos);
+      const unconfirmedValue = sumValues(unconfirmedUtxos);
+      const unverifiedValue = sumValues(unverifiedUtxos);
 
       totalUTXOs += confirmedUtxos.length;
       totalBTC += addressValue;
       totalUnconfirmedUTXOs += unconfirmedUtxos.length;
       totalUnconfirmedBTC += unconfirmedValue;
+      totalUnverifiedUTXOs += unverifiedUtxos.length;
+      totalUnverifiedBTC += unverifiedValue;
 
       // Only print addresses that have UTXOs (to reduce noise)
-      if (confirmedUtxos.length > 0 || unconfirmedUtxos.length > 0) {
+      if (confirmedUtxos.length > 0 || unconfirmedUtxos.length > 0 || unverifiedUtxos.length > 0) {
         const parts = [];
         if (confirmedUtxos.length > 0) {
-          parts.push(`${confirmedUtxos.length} UTXOs (6+ conf), ${addressValue / 1e8} BTC`);
+          parts.push(`${confirmedUtxos.length} UTXOs (${MIN_CONFIRMATIONS}+ conf), ${addressValue / 1e8} BTC`);
         }
         if (unconfirmedUtxos.length > 0) {
-          parts.push(`${unconfirmedUtxos.length} UTXOs (<6 conf), ${unconfirmedValue / 1e8} BTC`);
+          parts.push(`${unconfirmedUtxos.length} UTXOs (<${MIN_CONFIRMATIONS} conf), ${unconfirmedValue / 1e8} BTC`);
+        }
+        if (unverifiedUtxos.length > 0) {
+          parts.push(`${unverifiedUtxos.length} UTXOs (depth unverified), ${unverifiedValue / 1e8} BTC`);
         }
         console.log(`✅ ${calculatedAddress}: ${parts.join(' | ')}`);
       }
@@ -637,12 +658,20 @@ async function verifyAndCalculateReserve(dataUrl: string = DEFAULT_DATA_URL): Pr
   }
 
   console.log();
-  console.log(`Confirmed UTXOs (6+ confirmations): ${totalUTXOs}`);
-  console.log(`Total BTC in Reserve (6+ conf): ${(totalBTC / 1e8).toFixed(8)} BTC`);
+  console.log(`Confirmed UTXOs (${MIN_CONFIRMATIONS}+ confirmations): ${totalUTXOs}`);
+  console.log(`Total BTC in Reserve (${MIN_CONFIRMATIONS}+ conf): ${(totalBTC / 1e8).toFixed(8)} BTC`);
   if (totalUnconfirmedUTXOs > 0) {
     console.log();
-    console.log(`Unconfirmed UTXOs (<6 confirmations): ${totalUnconfirmedUTXOs}`);
-    console.log(`Total BTC pending (<6 conf): ${(totalUnconfirmedBTC / 1e8).toFixed(8)} BTC`);
+    console.log(`Unconfirmed UTXOs (<${MIN_CONFIRMATIONS} confirmations): ${totalUnconfirmedUTXOs}`);
+    console.log(`Total BTC pending (<${MIN_CONFIRMATIONS} conf): ${(totalUnconfirmedBTC / 1e8).toFixed(8)} BTC`);
+  }
+  if (totalUnverifiedUTXOs > 0) {
+    console.log();
+    console.log(`⚠️  Mined UTXOs with unverifiable confirmation depth: ${totalUnverifiedUTXOs}`);
+    console.log(
+      `Total BTC NOT counted (depth unverified): ${(totalUnverifiedBTC / 1e8).toFixed(8)} BTC. ` +
+        `The reserve total above excludes it.`
+    );
   }
   console.log('='.repeat(80));
 }
@@ -673,4 +702,4 @@ if (require.main === module) {
 }
 
 // Export functions and error type for use as a library
-export { calculateTaprootAddress, verifyAndCalculateReserve, ReserveVerificationError };
+export { calculateTaprootAddress, classifyUtxo, verifyAndCalculateReserve, ReserveVerificationError, MIN_CONFIRMATIONS };

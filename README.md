@@ -365,19 +365,19 @@ Network: bitcoin
 Total chains: 1
 
 Current block height: 956372
-Minimum confirmations required: 6
+Minimum confirmations required: 3
 
 Chain: canton-mainnet (xpub: xpub6GRcASRzGcNL...)
-✅ bc1p49rj3gggtfg39hh06wcjrt3z6yp2jljywusdudcclwyq6swrm5hq9wyhue: 1 UTXOs (6+ conf), 0.02113583 BTC
-✅ bc1pau3r8a200zcpn6fyfeyftr0h2fg6auwvh804cfvp8wm0ezfc4a0sczc4rr: 1 UTXOs (6+ conf), 0.998754 BTC
+✅ bc1p49rj3gggtfg39hh06wcjrt3z6yp2jljywusdudcclwyq6swrm5hq9wyhue: 1 UTXOs (3+ conf), 0.02113583 BTC
+✅ bc1pau3r8a200zcpn6fyfeyftr0h2fg6auwvh804cfvp8wm0ezfc4a0sczc4rr: 1 UTXOs (3+ conf), 0.998754 BTC
 
 ================================================================================
 Summary
 ================================================================================
 ✅ Verified addresses: 724/724
 
-Confirmed UTXOs (6+ confirmations): 279
-Total BTC in Reserve (6+ conf): 36.29359756 BTC
+Confirmed UTXOs (3+ confirmations): 279
+Total BTC in Reserve (3+ conf): 36.29359756 BTC
 ================================================================================
 ✅ Verification complete!
 ```
@@ -385,7 +385,13 @@ Total BTC in Reserve (6+ conf): 36.29359756 BTC
 Only addresses that currently hold UTXOs are printed, so most of the run is
 silent progress; the summary line reports the verified total either way. An
 address with an unconfirmed deposit is reported separately, e.g.
-`1 UTXOs (<6 conf), 0.00100000 BTC`, and counted as pending rather than reserve.
+`1 UTXOs (<3 conf), 0.00100000 BTC`, and counted as pending rather than reserve.
+
+The script never counts a UTXO whose confirmation depth it cannot verify. If the
+chain tip height cannot be fetched, the run fails without a reserve total. If
+Esplora returns a mined UTXO with no block height, that UTXO is excluded from the
+reserve and reported in its own summary lines
+(`Mined UTXOs with unverifiable confirmation depth`).
 
 ---
 
