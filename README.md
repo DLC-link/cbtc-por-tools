@@ -387,6 +387,12 @@ silent progress; the summary line reports the verified total either way. An
 address with an unconfirmed deposit is reported separately, e.g.
 `1 UTXOs (<3 conf), 0.00100000 BTC`, and counted as pending rather than reserve.
 
+The script never counts a UTXO whose confirmation depth it cannot verify. If the
+chain tip height cannot be fetched, the run fails without a reserve total. If
+Esplora returns a mined UTXO with no block height, that UTXO is excluded from the
+reserve and reported in its own summary lines
+(`Mined UTXOs with unverifiable confirmation depth`).
+
 ---
 
 ## Dependencies
