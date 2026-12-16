@@ -338,12 +338,21 @@ const MIN_CONFIRMATIONS = 3;
 type UtxoDepth = 'confirmed' | 'pending' | 'unverified';
 
 /**
+ * Check that a value from the Esplora API is a usable block height. JavaScript
+ * arithmetic coerces values such as null or "100", so a malformed height would
+ * otherwise produce a wrong confirmation count.
+ */
+function isBlockHeight(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) >= 0;
+}
+
+/**
  * Classify a UTXO by confirmation depth.
  *
  * - confirmed: mined, with at least MIN_CONFIRMATIONS confirmations.
  * - pending: not mined, or mined with fewer than MIN_CONFIRMATIONS.
- * - unverified: mined, but the API gave no block height, so the depth cannot be
- *   computed. It is never counted as reserve.
+ * - unverified: mined, but the API gave no usable block height, so the depth
+ *   cannot be computed. It is never counted as reserve.
  *
  * @param currentBlockHeight - Chain tip height; required to compute depth
  */
@@ -351,7 +360,7 @@ function classifyUtxo(utxo: UTXO, currentBlockHeight: number): UtxoDepth {
   if (!utxo.status.confirmed) {
     return 'pending';
   }
-  if (utxo.status.block_height === undefined) {
+  if (!isBlockHeight(utxo.status.block_height)) {
     return 'unverified';
   }
   const confirmations = currentBlockHeight - utxo.status.block_height + 1;
@@ -427,19 +436,20 @@ async function fetchJsonWithRetry(url: string, attempts = 4): Promise<unknown> {
 /**
  * Fetch current block height from Esplora API
  *
- * Returns undefined when the height cannot be fetched; the caller then aborts,
- * because confirmation depth cannot be verified. We still retry transient
+ * Returns undefined when the height cannot be fetched or is not a valid height;
+ * the caller then aborts, because confirmation depth cannot be verified. We still retry transient
  * failures before giving up.
  *
  * @param network - Bitcoin network configuration
- * @returns Current block height, or undefined if it cannot be fetched
+ * @returns Current block height, or undefined if it cannot be fetched or is malformed
  */
 async function fetchBlockHeight(network: bitcoin.Network): Promise<number | undefined> {
   const esploraUrl = getEsploraUrl(network);
   const url = `${esploraUrl}/blocks/tip/height`;
 
   try {
-    return (await fetchJsonWithRetry(url)) as number;
+    const height = await fetchJsonWithRetry(url);
+    return isBlockHeight(height) ? height : undefined;
   } catch {
     // Intentionally silent: the caller owns the single user-facing error.
     return undefined;
@@ -506,7 +516,7 @@ async function verifyAndCalculateReserve(dataUrl: string = DEFAULT_DATA_URL): Pr
   const currentBlockHeight = await fetchBlockHeight(network);
   if (currentBlockHeight === undefined) {
     throw new ReserveVerificationError(
-      `Could not fetch the current block height after retries, so confirmation depth cannot be ` +
+      `Could not read a valid current block height, so confirmation depth cannot be ` +
         `verified. Aborting without a reserve total. Check your Esplora endpoint (ESPLORA_API) and re-run.`
     );
   }
