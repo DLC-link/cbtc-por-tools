@@ -4,7 +4,8 @@
   "description": "Bitcoin address calculation and proof of reserve calculator for CBTC bridge",
   "main": "calculate-bitcoin-addresses.ts",
   "scripts": {
-    "calculate": "ts-node calculate-bitcoin-addresses.ts"
+    "calculate": "ts-node calculate-bitcoin-addresses.ts",
+    "test": "ts-node test-confirmations.ts"
   },
   "dependencies": {
     "bip32": "^4.0.0",
